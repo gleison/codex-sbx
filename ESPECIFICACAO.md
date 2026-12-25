@@ -1,36 +1,32 @@
 # Melhorias de segurança do codex-sbx
 
+## Convenção para as implementações
+
+Este arquivo concentra a numeração, o escopo, os critérios de aceite, as decisões e o estado das implementações. Registre aqui a relação entre cada item e os arquivos que o implementam ou testam. Nos demais arquivos, descreva apenas o comportamento ou o uso do projeto. Use nomes de imagens, arquivos, testes e comandos que expressem sua função. Mantenha as referências aos itens e ao andamento do trabalho neste arquivo, inclusive ao comentar código ou escrever mensagens de execução.
+
 ## 01 — Proteger todo o diretório `.git/`
 
-**Escopo aprovado. Implementação pendente.**
+**Implementado com Docker.** A configuração com Docker Sandboxes foi descartada para este item porque a montagem sobreposta com `:ro` não comprovou o isolamento da exportação gravável. Os itens seguintes preservam as decisões anteriores e precisam ser revisados nos pontos que dependem do `sbx` quando forem implementados.
 
-Manter o workspace em modo direto para que as edições apareçam imediatamente no host. O usuário seleciona as alterações e faz os commits no host, sem precisar de credenciais Git no sandbox.
+Manter o workspace em modo direto para que as edições apareçam imediatamente no host. O usuário seleciona as alterações e faz os commits no host, sem precisar de credenciais Git no contêiner.
 
-O sandbox deve poder ler todo o `.git/`, mas não pode criar, alterar, excluir, renomear ou substituir arquivos e diretórios nessa árvore, inclusive o próprio `.git/`. Qualquer exceção futura exige um novo escopo.
+O contêiner deve poder ler todo o `.git/`, com criação, alteração, exclusão, renomeação e substituição bloqueadas em toda a árvore, inclusive no próprio `.git/`.
 
 ### Implementação
 
-Verificar se o `sbx` permite impor essa restrição no sandbox sem afetar as permissões do host. Se a proteção não puder ser aplicada, interromper a inicialização do ambiente protegido com uma mensagem clara.
+O inicializador monta o workspace com escrita e todo o `.git/` separadamente em modo somente leitura. A imagem executa como usuário comum com a raiz somente leitura, sem capacidades Linux e sem acesso ao daemon Docker. A inicialização falha se as montagens esperadas estiverem ausentes. Links e configurações de armazenamento Git externo são recusados para evitar caminhos alternativos. O fluxo usa a CLI Docker nos hosts suportados.
+
+O lançador em `scripts/codex-sbx` constrói e usa a imagem `codex-sbx:local`. O nome anterior, `codex-sbx:item-01`, identificava a etapa de desenvolvimento. A imagem em `image/Dockerfile` executa a verificação em `image/check-workspace`. O `install.sh` instala o lançador fora do workspace. O teste de aceite fica em `tests/docker-git.sh`.
 
 ### Critérios de aceite
 
-Validar em um repositório descartável.
+Validar em um repositório descartável com `bash tests/docker-git.sh`.
 
-- Uma edição no sandbox aparece imediatamente no host e pode ser consultada com `git diff` no sandbox.
-- Tentativas de escrita em `.git/config`, `.git/hooks/` e `.git/refs/`, de substituição de `.git/` e de inclusão de alterações com `git add` falham no sandbox.
-- Com o sandbox ativo, o usuário consegue selecionar trechos com `git add -p` e fazer um commit no host. O novo commit aparece em `git log` no sandbox.
+- Uma edição no contêiner aparece imediatamente no host e pode ser consultada com `git diff`.
+- Tentativas de escrita em `.git/config`, `.git/hooks/` e `.git/refs/`, remoção de metadados, renomeação e substituição de `.git/` e inclusão de alterações com `git add` falham.
+- Com o contêiner ativo, o usuário consegue selecionar trechos com `git add -p` e fazer um commit no host. O novo commit aparece em `git log` no contêiner.
 
-### Viabilidade
-
-**Depende de um teste no host.** A montagem atual inclui `.git/` no mesmo volume gravável do projeto. A [CLI](https://docs.docker.com/sandboxes-cli/usage/#multiple-workspaces) aceita um diretório adicional com `:ro`. Já [host-mount@1](https://github.com/docker/sandbox-kit-spec/blob/v3.0.0-m.13/docs/spec/capabilities/com.docker.sandbox/host-mount@1.md) não permite ao kit selecionar o caminho de origem no host nem declarar essa proteção.
-
-**Script de inicialização no host aprovado.** Executar uma cópia confiável do script fora do workspace gravável pelo agente. Validar primeiro em repositório descartável.
-
-1. Criar o ambiente com `sbx create`, separando a criação do início da sessão do Codex. Informar a raiz do projeto como workspace principal e `$PWD/.git:ro` como montagem adicional a partir dessa raiz.
-2. Validar as montagens antes de liberar o Codex, inclusive ao reutilizar o ambiente. Confirmar na versão instalada se `sbx exec` permite essa verificação antes da sessão. Se necessário, colocar a verificação no comando de entrada do kit antes de chamar o Codex.
-3. Em caso de falha ou resultado inconclusivo, interromper o fluxo e informar o motivo. Não iniciar em modo direto desprotegido.
-
-A documentação não garante montagens sobrepostas. Antes de iniciar o agente, verificar se a montagem é independente, somente leitura e sem acesso gravável alternativo pelo daemon Docker. Rejeitar também projetos em que `.git` seja arquivo ou link até validar esses casos. A CLI `sbx` não está disponível dentro desta sessão. A regra de sistema de arquivos da política, por si só, não comprova filtragem por arquivo dentro de uma montagem.
+O protótipo das montagens passou no Colima, com o commit do host visível após 1 segundo de espera. O teste de aceite com a imagem do Codex e a mesma configuração de montagem do inicializador passou no Docker Engine usado no desenvolvimento e no host com Colima. A rede permanece desabilitada até o item 02.
 
 ## 02 — Controlar a saída de rede pelo kit
 

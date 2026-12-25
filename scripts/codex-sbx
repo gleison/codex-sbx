@@ -1,0 +1,79 @@
+#!/bin/bash
+
+codex_sbx_image=codex-sbx:local
+
+codex_sbx_fail() {
+    printf 'Inicialização bloqueada. %s\n' "$*" >&2
+    exit 1
+}
+
+codex_sbx_mount_path() {
+    case "$1" in
+        *','*|*'"'*|*$'\n'*) codex_sbx_fail "Caminho incompatível com docker --mount: $1" ;;
+    esac
+}
+
+codex_sbx_run() {
+    local project=$1 state=$2 mode=$3 unsafe_git
+    shift 3
+    [[ $(id -u) != 0 ]] || codex_sbx_fail "Execute como usuário comum."
+    [[ $project != / && -d $project/.git && ! -L $project/.git && -f $project/.git/HEAD ]] ||
+        codex_sbx_fail "Use a raiz de um repositório com diretório .git próprio."
+    codex_sbx_mount_path "$project"
+    codex_sbx_mount_path "$state"
+    case "$state/" in "$project/"*) codex_sbx_fail "O estado deve ficar fora do projeto." ;; esac
+    case "$project/" in "$state/"*) codex_sbx_fail "O estado deve ficar fora do projeto." ;; esac
+    unsafe_git=$(find "$project/.git" \( -type l -o -type f -links +1 \) -print -quit) ||
+        codex_sbx_fail "Não foi possível verificar links em .git."
+    [[ -z $unsafe_git && ! -e $project/.git/commondir && ! -e $project/.git/objects/info/alternates ]] ||
+        codex_sbx_fail ".git contém links ou usa armazenamento de objetos externo."
+
+    local -a options=()
+    case "$mode" in
+        detached) options+=(--detach) ;;
+        foreground)
+            options+=(--interactive)
+            if [[ -t 0 && -t 1 ]]; then options+=(--tty); fi ;;
+        *) codex_sbx_fail "Modo de execução inválido." ;;
+    esac
+    docker run "${options[@]}" --rm --init \
+        --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+        --mount "type=bind,source=$project,target=/workspace,bind-recursive=disabled" \
+        --mount "type=bind,source=$project/.git,target=/workspace/.git,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$state,target=/state,bind-recursive=disabled" \
+        --workdir /workspace "$codex_sbx_image" "$@"
+}
+
+codex_sbx_main() {
+    local source_dir project state_root project_id state_dir state
+    source_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    case "${1:-}" in
+        build)
+            [[ $# == 1 ]] || codex_sbx_fail "Uso: codex-sbx build"
+            [[ -f $source_dir/../image/Dockerfile ]] ||
+                codex_sbx_fail "Execute o comando build com scripts/codex-sbx a partir do repositório."
+            exec docker build --pull --tag "$codex_sbx_image" "$source_dir/../image"
+            ;;
+        run)
+            shift
+            project=$(pwd -P)
+            case "$source_dir/" in
+                "$project/"*) codex_sbx_fail "Instale o lançador fora do projeto com bash install.sh." ;;
+            esac
+            state_root="$HOME/.local/state/codex-sbx"
+            project_id=$(printf '%s' "$project" | git -C / hash-object --stdin)
+            state_dir="$state_root/$project_id"
+            # A pasta pertence ao perfil local e persiste entre contêineres.
+            (umask 077; mkdir -p "$state_dir")
+            state=$(cd -P "$state_dir" && pwd)
+            codex_sbx_run "$project" "$state" foreground codex "$@"
+            ;;
+        *) codex_sbx_fail "Uso: codex-sbx build | codex-sbx run [argumentos do Codex]" ;;
+    esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    set -euo pipefail
+    codex_sbx_main "$@"
+fi

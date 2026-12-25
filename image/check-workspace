@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    printf 'Inicialização bloqueada. %s\n' "$*" >&2
+    exit 1
+}
+
+[ "$(id -u)" -ne 0 ] || fail "O processo precisa rodar com UID diferente de zero."
+[ ! -S /var/run/docker.sock ] || fail "Socket Docker presente."
+[ -w /state ] || fail "O diretório de estado não é gravável."
+case ",$(findmnt --noheadings --mountpoint /workspace --output VFS-OPTIONS)," in
+    *,rw,*) ;;
+    *) fail "Workspace sem montagem gravável." ;;
+esac
+case ",$(findmnt --noheadings --mountpoint /workspace/.git --output VFS-OPTIONS)," in
+    *,ro,*) ;;
+    *) fail ".git sem montagem própria somente leitura." ;;
+esac
+[ -d /workspace/.git ] && [ ! -L /workspace/.git ] && [ -r /workspace/.git/HEAD ] ||
+    fail "O Git do workspace não está acessível."
+exec "$@"
