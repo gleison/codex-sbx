@@ -62,9 +62,16 @@ inside() {
 
 inside sh -eu -c '
     test "$(id -u)" -ne 0
+    if command -v sudo >/dev/null 2>&1; then
+        printf "O comando sudo está disponível no contêiner.\n" >&2
+        exit 1
+    fi
+    test -z "$(command -v docker)"
     test ! -S /var/run/docker.sock
+    test -z "${DOCKER_HOST:-}"
     git rev-parse HEAD
 ' | grep -Fx "$initial"
+printf 'Ausência de sudo confirmada no contêiner do agente.\n'
 printf 'Contêiner ativo com o repositório descartável.\n'
 
 inside sh -eu -c 'sed -i "1s/^/A/;20s/^/B/" arquivo; git diff' | grep -Fx '+A1'
@@ -85,6 +92,21 @@ inside sh -eu -c '
             *) printf "Falha inesperada: %s\n" "$message" >&2; exit 1 ;;
         esac
     }
+    for tool in sh bash git curl rg node npm codex bwrap findmnt; do
+        binary=$(command -v "$tool")
+        target=$(readlink -f "$binary")
+        test -x "$binary"
+        test ! -w "$target"
+        test ! -w "${binary%/*}"
+        test ! -w "${target%/*}"
+    done
+    test -s /etc/ssl/certs/ca-certificates.crt
+    rg -qx A1 arquivo
+    if touch "$(command -v rg)"; then
+        printf "O agente conseguiu alterar o binário do ripgrep.\n" >&2
+        exit 1
+    fi
+    printf "Ferramentas disponíveis e alteração de binário bloqueada.\n"
     reject "Read-only file system" sh -c "printf teste >> .git/config"
     reject "Read-only file system" touch .git/hooks/teste
     reject "Read-only file system" mkdir .git/refs/teste

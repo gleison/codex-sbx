@@ -52,7 +52,7 @@ codex_sbx_network_open() {
     local attempt
     codex_sbx_network_volume=$(docker volume create) || codex_sbx_fail "Não foi possível criar o canal do proxy."
     codex_sbx_proxy=$(docker run --detach --init --read-only --cap-drop ALL \
-        --security-opt no-new-privileges --log-driver none \
+        --security-opt no-new-privileges --log-driver local \
         --tmpfs /run/codex-private:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000 \
         --mount "type=volume,source=$codex_sbx_network_volume,target=/run/codex-network" \
         --env CODEX_SBX_UPSTREAM_PROXY --env CODEX_SBX_UPSTREAM_CA_B64 \
@@ -62,8 +62,10 @@ codex_sbx_network_open() {
         if docker exec "$codex_sbx_proxy" codex-network check >/dev/null 2>&1; then
             return
         fi
-        [[ $(docker inspect --format '{{.State.Running}}' "$codex_sbx_proxy") == true ]] ||
-            codex_sbx_fail "O proxy encerrou durante a inicialização. Confira as origens e a configuração do upstream."
+        if [[ $(docker inspect --format '{{.State.Running}}' "$codex_sbx_proxy") != true ]]; then
+            docker logs --tail 5 "$codex_sbx_proxy" >&2 || true
+            codex_sbx_fail "O proxy encerrou durante a inicialização."
+        fi
         sleep 0.25
     done
     codex_sbx_fail "O proxy não ficou disponível."

@@ -66,20 +66,18 @@ O teste do encadeamento opcional com o proxy nativo alcançou a API de respostas
 
 ## 03 — Remover o sudo e pré-instalar ferramentas no kit
 
-**Estratégia aprovada. Implementação pendente.**
+**Implementado na imagem Docker do kit.**
 
 Executar o Codex como usuário sem privilégios administrativos e remover o `sudo` da imagem. Quando faltar uma ferramenta de sistema, atualizar a definição do kit, reconstruir a imagem e usar a nova versão do kit.
 
-### Critérios de aceite
+### Implementação
 
-- Em um sandbox novo, o Codex roda com UID diferente de zero e o comando `sudo` está ausente.
-- As ferramentas previstas no kit estão disponíveis desde a primeira sessão, sem instalação manual.
-- O agente não consegue alterar os binários de sistema pré-instalados.
-- Verificar se o acesso ao daemon Docker permite obter privilégios administrativos no sandbox. Registrar o risco residual aceito no item 04. A ausência de sudo não garante isolamento administrativo dentro da microVM.
+`image/Dockerfile` instala Bash e Node.js via imagem base e inclui Git, curl, ripgrep, certificados de sistema, bubblewrap, util-linux e Codex CLI na construção. A imagem define `agent` (UID 1000) como usuário padrão. O lançador usa o UID e o GID do usuário do host para preservar o acesso às montagens e mantém a raiz somente leitura. O build verifica a ausência de `sudo`. `image/check-workspace` confere o UID e a ausência de `sudo` antes de executar o Codex.
 
-### Viabilidade
+### Critérios de aceite e validação
 
-**Viável na imagem.** Os [requisitos da imagem base](https://docs.docker.com/sandboxes/kits/author/base-images/) permitem Linux próprio com usuário agent de UID 1000, diretório pessoal, shells, Git, curl e certificados. Instalar ferramentas durante o build e finalizar com `USER agent`, sem instalar sudo. Verificar também a imagem após a inicialização. A sessão atual contém `/usr/bin/sudo`. A garantia contra elevação depende do item 04.
+- `tests/docker-git.sh` passou no Docker Engine 29.10.2. Ele inicia contêineres novos pelo lançador e verifica a execução do Codex com UID diferente de zero, a ausência de `sudo`, a disponibilidade das ferramentas e a proteção de seus binários e diretórios. O teste exercita uma busca com `rg` e confirma que a tentativa de alterar seu binário falha.
+- O mesmo teste confirmou a ausência do cliente, do socket e de `DOCKER_HOST` no contêiner do agente. `tests/docker-network.sh` e `tests/docker-auth.sh` continuaram passando. O item 04 registra o alcance dos privilégios quando se concede acesso ao daemon.
 
 ## 04 — Preservar o Docker com isolamento de privilégios
 
@@ -99,7 +97,7 @@ Manter o daemon nativo do Docker Sandboxes (opção A). Adiar a avaliação de u
 
 ### Viabilidade
 
-**Isolamento do host documentado. Risco administrativo dentro da microVM aceito.** A [microVM local](https://docs.docker.com/sandboxes/security/isolation/) tem kernel e daemon próprios. Aqui o Engine 29.10.2 roda como root e o usuário pertence ao grupo docker com escrita no socket. Buildx e Compose estão instalados. Acesso pleno a esse daemon é incompatível com garantir privilégios mínimos dentro da VM apenas removendo sudo.
+**Isolamento do host documentado. Risco administrativo dentro da microVM aceito.** A [microVM local](https://docs.docker.com/sandboxes/security/isolation/) tem kernel e daemon próprios. No ambiente nativo avaliado, o Engine 29.10.2 roda como root e o usuário pertence ao grupo docker com escrita no socket. Buildx e Compose estão instalados. Acesso pleno a esse daemon concede privilégios administrativos dentro da VM mesmo sem `sudo`. O lançador Docker adotado nos itens 01 a 03 mantém o daemon fora do alcance do contêiner do agente.
 
 Reavaliar a arquitetura se for observada tentativa de obter privilégios por meio do daemon. A escolha não inclui monitoramento automático. O acesso administrativo na microVM impede tratar controles aplicados apenas ao processo do agente como garantias para todo o sandbox. Manter os testes dos itens 01 e 02 e registrar qualquer incompatibilidade antes de liberar o ambiente protegido.
 

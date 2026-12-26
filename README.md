@@ -33,8 +33,15 @@ Se `~/.local/bin` estiver fora do seu `PATH`, use
 `"$HOME/.local/bin/codex-sbx" run`. Para conferir a versão do Codex
 na imagem, execute `codex-sbx run --version`.
 
-O contêiner roda com usuário sem privilégios e sem acesso ao socket Docker.
+O contêiner roda com usuário sem privilégios, sem `sudo` e sem acesso ao
+socket Docker. Bash, Git, curl, ripgrep, Node.js, npm, Codex CLI e os
+certificados de sistema estão disponíveis desde a primeira sessão. A raiz da
+imagem é montada somente para leitura.
 O estado local de cada projeto persiste entre execuções em `~/.local/state/codex-sbx`.
+
+Para adicionar uma ferramenta de sistema, atualize `image/Dockerfile`, execute
+`bash scripts/codex-sbx build` na raiz deste repositório e inicie uma nova
+sessão com `codex-sbx run`.
 
 ## Autenticação
 
@@ -114,10 +121,12 @@ bash tests/docker-network.sh
 bash tests/docker-auth.sh
 ```
 
-O teste cria um repositório descartável, confere a versão do Codex e verifica
-se as edições aparecem no host, se as tentativas de alterar `.git` são
-bloqueadas e se um commit parcial feito no host fica visível no contêiner
-ativo. O repositório temporário é criado no seu diretório pessoal por padrão.
+O teste de Git cria um repositório descartável, confere a versão do Codex,
+as ferramentas pré-instaladas e suas permissões, a ausência de `sudo` e o
+isolamento do daemon Docker. Também verifica se as edições aparecem no host,
+se as tentativas de alterar `.git` são bloqueadas e se um commit parcial feito
+no host fica visível no contêiner ativo. O repositório temporário é criado no
+seu diretório pessoal por padrão.
 Se o Docker compartilhar outro caminho, indique-o em `CODEX_SBX_TEST_ROOT`.
 
 O teste de rede consulta uma documentação e uma busca públicas, verifica os

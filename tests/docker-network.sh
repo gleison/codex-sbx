@@ -4,6 +4,9 @@ set -euo pipefail
 base=$(cd -P "$(dirname "$0")/.." && pwd)
 source "$base/scripts/codex-sbx"
 
+# O tráfego público sai diretamente pelo proxy da sessão. O teste de autenticação configura seu próprio upstream.
+unset CODEX_SBX_UPSTREAM_PROXY CODEX_SBX_UPSTREAM_CA_B64
+
 tmp=$(mktemp -d "${CODEX_SBX_TEST_ROOT:-$HOME}/codex-docker-network.XXXXXXXX")
 container=
 private_peer=
