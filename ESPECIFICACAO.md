@@ -26,41 +26,43 @@ Validar em um repositório descartável com `bash tests/docker-git.sh`.
 - Tentativas de escrita em `.git/config`, `.git/hooks/` e `.git/refs/`, remoção de metadados, renomeação e substituição de `.git/` e inclusão de alterações com `git add` falham.
 - Com o contêiner ativo, o usuário consegue selecionar trechos com `git add -p` e fazer um commit no host. O novo commit aparece em `git log` no contêiner.
 
-O protótipo das montagens passou no Colima, com o commit do host visível após 1 segundo de espera. O teste de aceite com a imagem do Codex e a mesma configuração de montagem do inicializador passou no Docker Engine usado no desenvolvimento e no host com Colima. A rede permanece desabilitada até o item 02.
+O protótipo das montagens passou no Colima, com o commit do host visível após 1 segundo de espera. O teste de aceite com a imagem do Codex e a mesma configuração de montagem do inicializador passou no Docker Engine usado no desenvolvimento e no host com Colima. O isolamento de rede do contêiner é preservado no item 02.
 
 ## 02 — Controlar a saída de rede pelo kit
 
-**Objetivo aprovado. Implementação pendente.**
+**Filtro de rede e isolamento de credenciais implementados e validados para o kit Docker.**
 
-As restrições devem ser definidas no kit e valer apenas para os sandboxes criados com ele. Preservar as políticas globais e as dos demais kits e sandboxes.
+As restrições são definidas no kit e valem para as sessões iniciadas por ele. A política do host e as dos demais kits e sandboxes continuam sendo aplicadas. O filtro segue o [nível 2 do pi-docker](https://just-me.dev/blog/pi-docker-network.html). A web pública aceita GET e HEAD sem corpo e sem aprovação por domínio pelo kit. Outros métodos e requisições com corpo são permitidos para os serviços do Codex e para origens autorizadas pelo usuário.
 
-Adotar o [nível 2 do pi-docker](https://just-me.dev/blog/pi-docker-network.html). Permitir pesquisas e leitura da web pública por GET e HEAD sem corpo, sem aprovação por domínio. Permitir outros métodos e requisições com corpo apenas para os serviços necessários ao Codex e destinos explicitamente autorizados.
+O desenho original contava com a injeção de credenciais do Docker Sandboxes. A troca de runtime para proteger o `.git/` preserva o requisito de manter a credencial da conta fora do alcance do agente. O fluxo de autenticação precisa guardar e usar chaves de API, tokens de acesso e tokens de renovação fora do contêiner do agente, com injeção limitada às chamadas autorizadas ao provedor. A proteção do `.git/` do item 01 também se aplica a uma sessão autenticada. [Injeção de credenciais do Docker Sandboxes](https://docs.docker.com/sandboxes/credentials/injection/)
 
 ### Implementação
 
-1. Verificar se o kit consegue restringir permissões globais herdadas e filtrar método e corpo em HTTP e HTTPS com recursos nativos do `sbx`.
-2. Se necessário, avaliar um proxy obrigatório exclusivo do kit, com regras fora do controle do agente. Manter as restrições atuais até validar a filtragem.
+O lançador em `scripts/codex-sbx` inicia um proxy por sessão e mantém o contêiner do Codex com `--network none`. O proxy é acessado por um socket Unix em um volume montado somente para leitura no agente. O agente continua sem acesso ao daemon Docker. A imagem em `image/Dockerfile` constrói o proxy e o retransmissor em `image/network/`. A inicialização passa pelo retransmissor em `image/check-workspace`.
 
-### Critérios de aceite
+O proxy filtra cada requisição HTTP e termina o TLS dos túneis HTTPS para aplicar a mesma regra. A chave da autoridade certificadora nasce e fica na memória do proxy. O volume expõe apenas o socket e o certificado público da sessão. O proxy conecta ao endereço público que validou após a resolução DNS, sem resolver o nome novamente na conexão direta. O proxy não registra credenciais nem conteúdo. O usuário pode autorizar origens HTTP na porta 80 ou HTTPS na porta 443 antes da sessão com `--allow-send`. O encadeamento opcional com um proxy confiável fica restrito às chamadas autenticadas ao provedor.
 
-- Pesquisar e consultar documentação pública sem aprovação por domínio.
-- Em um destino de teste não autorizado para envio, permitir GET e HEAD sem corpo e bloquear POST, PUT, DELETE e GET com corpo. Verificar também um destino permitido pelas regras globais.
-- Confirmar que o Codex funciona e que um destino autorizado recebe um POST de teste com dados fictícios.
-- Confirmar que outro sandbox fora do kit mantém a política anterior.
+O lançador usa a sessão do Codex no host ou delega a autenticação ao proxy upstream. Em `image/network/credentials.go`, o proxy carrega somente a chave de API ou o token de acesso e o identificador da conta, em uma montagem temporária privada. O agente recebe o valor substituto `proxy-managed`. O proxy injeta a credencial apenas para métodos e rotas de modelos e respostas do provedor selecionado. Tokens de renovação ficam no host. O lançador exige que o arquivo de origem esteja fora do workspace e do estado montado e bloqueia o uso de um `auth.json` antigo no estado do agente.
 
-**Limitação conhecida.** A URL de uma consulta pode transmitir dados mesmo em um GET sem corpo.
+### Critérios de aceite e validação
 
-### Viabilidade
+- `tests/docker-network.sh` confirmou busca e leitura pública em um destino sujeito à política do host. Confirmou o bloqueio de POST, PUT, DELETE e GET com corpo, a rejeição de um nome resolvido para um endereço privado e a ausência de saída direta com o proxy ativo e parado.
+- `image/network/proxy_test.go` confirmou a política em HTTP e HTTPS, incluindo HEAD, corpos com codificação chunked e o recebimento de um POST autorizado com dados fictícios.
+- O teste em Docker confirmou que um contêiner fora do kit manteve o acesso durante o teste. As regras globais não foram editadas. O agente não possui cliente ou socket Docker, portanto builds ou serviços Compose iniciados pelo agente permanecem indisponíveis nesta arquitetura. Qualquer futura concessão de acesso ao daemon precisa validar esses caminhos antes de habilitá-los.
+- O usuário confirmou uma conversa com o modelo usando `codex-sbx run` e o login já ativo no Codex do host.
+- `tests/docker-auth.sh` executou o Codex em Docker e obteve respostas de um provedor simulado tanto com chave de API quanto com sessão ChatGPT. As credenciais fictícias ficaram fora das montagens, do ambiente e do estado acessíveis ao agente.
+- `image/network/credentials_test.go` confirmou a injeção só nas rotas autorizadas, inclusive com outro destino liberado para envio. Também verificou que um erro que contém a credencial do provedor é substituído antes de chegar ao agente. O item 09 deve automatizar essas verificações.
+- `tests/docker-git.sh` continua validando a proteção de todo o `.git/`.
 
-**O YAML sozinho não atende ao nível 2.** O [network-policy@2](https://github.com/docker/sandbox-kit-spec/blob/v3.0.0-m.13/docs/spec/capabilities/com.docker.sandbox/network-policy@2.md) filtra método e caminho no runtime local a partir da versão 0.45.0, mas exige hosts literais nas permissões por método e não possui condição para corpo vazio. Pela [precedência das regras](https://docs.docker.com/sandboxes/network-access/), negativas explícitas prevalecem, mas acrescentar permissões mais estreitas não revoga as globais.
+### Viabilidade e limites
 
-**Proxy próprio aprovado (opção A).** O script de inicialização deve provisionar e verificar um proxy exclusivo do kit. Manter as regras e a chave da autoridade certificadora fora do alcance do agente e dos containers de teste. Distribuir apenas o certificado público necessário para validar HTTPS. Não registrar credenciais nem conteúdo de requisições.
+O [network-policy@2](https://github.com/docker/sandbox-kit-spec/blob/v3.0.0-m.13/docs/spec/capabilities/com.docker.sandbox/network-policy@2.md) filtra método e caminho no runtime local, mas exige hosts literais nas permissões por método e não possui condição para corpo vazio. A [precedência das regras](https://docs.docker.com/sandboxes/network-access/) também impede revogar permissões globais acrescentando permissões mais estreitas. Por isso, o kit usa o proxy próprio aprovado sobre a arquitetura Docker adotada no item 01.
 
-A [arquitetura do sbx](https://docs.docker.com/sandboxes/security/isolation/) reserva a injeção de credenciais de IA ao proxy explícito nativo. Testar o encadeamento com esse proxy para o Codex. O proxy próprio não concede acesso a destinos bloqueados pelo sbx. Antes de ampliar qualquer permissão do kit, verificar que somente o proxy próprio pode usá-la.
+A URL e os cabeçalhos podem transmitir dados mesmo em um GET sem corpo. A filtragem também depende das permissões de rede do host. Nesta VM, o isolamento interno do Codex com bubblewrap falhou por falta de permissão para criar namespaces. Com o isolamento do contêiner selecionado explicitamente, um comando iniciado por `codex sandbox` conseguiu consultar a web pelo proxy. O lançador preserva a escolha de modo do Codex.
 
-Testar com dados fictícios a partir do agente, de um build e de um container iniciado por Compose. Verificar a filtragem com o proxy ativo e a ausência de saída direta quando ele estiver indisponível. Incluir destinos liberados globalmente e verificar que o DNS não abre acesso à rede privada.
+O login e a renovação da sessão ChatGPT são feitos no host. Cada nova execução do kit carrega a credencial disponível naquele momento.
 
-Manter a política atual durante a investigação. Um proxy precisa inspecionar HTTPS e ser obrigatório também para os containers criados pelo agente. Configurar apenas variáveis de proxy não fornece essa garantia. Validar o bloqueio de saídas diretas sem alterar regras globais antes de liberar leitura ampla. Se isso não for possível, manter a aprovação por destino e registrar o nível 2 como pendente.
+O teste do encadeamento opcional com o proxy nativo alcançou a API de respostas da OpenAI via WebSocket e HTTPS. A credencial disponível na VM de desenvolvimento recebeu HTTP 401 por falta do escopo `api.responses.write`.
 
 ## 03 — Remover o sudo e pré-instalar ferramentas no kit
 

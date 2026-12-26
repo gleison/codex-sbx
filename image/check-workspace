@@ -19,4 +19,7 @@ case ",$(findmnt --noheadings --mountpoint /workspace/.git --output VFS-OPTIONS)
 esac
 [ -d /workspace/.git ] && [ ! -L /workspace/.git ] && [ -r /workspace/.git/HEAD ] ||
     fail "O Git do workspace não está acessível."
+if findmnt --noheadings --mountpoint /run/codex-network >/dev/null; then
+    exec codex-network relay "$@"
+fi
 exec "$@"

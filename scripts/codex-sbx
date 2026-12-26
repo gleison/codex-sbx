@@ -36,6 +36,9 @@ codex_sbx_run() {
             if [[ -t 0 && -t 1 ]]; then options+=(--tty); fi ;;
         *) codex_sbx_fail "Modo de execução inválido." ;;
     esac
+    if [[ -n ${codex_sbx_network_volume:-} ]]; then
+        options+=(--mount "type=volume,source=$codex_sbx_network_volume,target=/run/codex-network,readonly,volume-nocopy")
+    fi
     docker run "${options[@]}" --rm --init \
         --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
@@ -44,6 +47,106 @@ codex_sbx_run() {
         --mount "type=bind,source=$state,target=/state,bind-recursive=disabled" \
         --workdir /workspace "$codex_sbx_image" "$@"
 }
+
+codex_sbx_network_open() {
+    local attempt
+    codex_sbx_network_volume=$(docker volume create) || codex_sbx_fail "Não foi possível criar o canal do proxy."
+    codex_sbx_proxy=$(docker run --detach --init --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --log-driver none \
+        --tmpfs /run/codex-private:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000 \
+        --mount "type=volume,source=$codex_sbx_network_volume,target=/run/codex-network" \
+        --env CODEX_SBX_UPSTREAM_PROXY --env CODEX_SBX_UPSTREAM_CA_B64 \
+        --entrypoint /usr/local/bin/codex-network "$codex_sbx_image" serve "$@") ||
+        codex_sbx_fail "Não foi possível iniciar o proxy."
+    for attempt in {1..20}; do
+        if docker exec "$codex_sbx_proxy" codex-network check >/dev/null 2>&1; then
+            return
+        fi
+        [[ $(docker inspect --format '{{.State.Running}}' "$codex_sbx_proxy") == true ]] ||
+            codex_sbx_fail "O proxy encerrou durante a inicialização. Confira as origens e a configuração do upstream."
+        sleep 0.25
+    done
+    codex_sbx_fail "O proxy não ficou disponível."
+}
+
+codex_sbx_network_close() {
+    if [[ -n ${codex_sbx_proxy:-} ]]; then
+        docker container rm --force "$codex_sbx_proxy" >/dev/null || true
+    fi
+    if [[ -n ${codex_sbx_network_volume:-} ]]; then
+        docker volume rm "$codex_sbx_network_volume" >/dev/null || true
+    fi
+}
+
+codex_sbx_auth_file() {
+    local project=$1 state=$2 auth_dir auth_file aliases
+    auth_file=${CODEX_SBX_AUTH_FILE:-${CODEX_HOME:-$HOME/.codex}/auth.json}
+    [[ -f $auth_file && ! -L $auth_file && -r $auth_file ]] ||
+        codex_sbx_fail "Entre no Codex no host com codex login. Informe CODEX_SBX_AUTH_FILE se o arquivo auth.json estiver em outro local."
+    auth_dir=$(cd -P "$(dirname "$auth_file")" && pwd) ||
+        codex_sbx_fail "Não foi possível localizar o arquivo de autenticação do host."
+    case "$auth_dir/" in
+        "$project/"*|"$state/"*) codex_sbx_fail "Mantenha a credencial fora do projeto e do estado do agente." ;;
+    esac
+    auth_file="$auth_dir/${auth_file##*/}"
+    aliases=$(find "$auth_file" -links +1 -print) ||
+        codex_sbx_fail "Não foi possível verificar o arquivo de autenticação."
+    [[ -z $aliases ]] || codex_sbx_fail "O arquivo de autenticação deve ter um único link."
+    printf '%s\n' "$auth_file"
+}
+
+codex_sbx_session() (
+    set -e
+    local project=$1 state=$2 auth_file= base_url source=host
+    # O Bash pode desfazer variáveis locais antes do EXIT quando há redirecionamento.
+    codex_sbx_proxy=
+    codex_sbx_network_volume=
+    shift 2
+    local -a allowed=()
+    while [[ ${1:-} == --allow-send ]]; do
+        [[ $# -ge 2 ]] || codex_sbx_fail "Informe uma origem para --allow-send."
+        allowed+=("$2")
+        shift 2
+    done
+    if [[ ${1:-} == -- ]]; then shift; fi
+    case "${1:-}" in
+        --version|-V|--help|-h) source=none ;;
+        login|logout) codex_sbx_fail "Use codex $1 no host." ;;
+        *)
+            [[ ! -e $state/auth.json && ! -L $state/auth.json ]] ||
+                codex_sbx_fail "Remova do estado do agente o auth.json de um login anterior antes de usar a autenticação externa."
+            if [[ -n ${CODEX_SBX_UPSTREAM_PROXY:-} && -z ${CODEX_SBX_AUTH_FILE:-} ]]; then
+                source=upstream
+            else
+                auth_file=$(codex_sbx_auth_file "$project" "$state") || exit 1
+            fi
+            ;;
+    esac
+    trap codex_sbx_network_close EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    codex_sbx_network_open ${allowed[@]+"${allowed[@]}"}
+    if [[ $source == none ]]; then
+        codex_sbx_run "$project" "$state" foreground codex "$@"
+        exit
+    fi
+    local auth_mode
+    if [[ $source == upstream ]]; then
+        auth_mode=$(docker exec "$codex_sbx_proxy" codex-network credentials upstream)
+    else
+        auth_mode=$(docker exec -i "$codex_sbx_proxy" codex-network credentials host < "$auth_file")
+    fi
+    case "$auth_mode" in
+        api|upstream) base_url=https://api.openai.com/v1 ;;
+        chatgpt) base_url=https://chatgpt.com/backend-api/codex ;;
+        *) codex_sbx_fail "O proxy retornou um modo de autenticação inválido." ;;
+    esac
+    codex_sbx_run "$project" "$state" foreground codex \
+        -c sandbox_workspace_write.network_access=true \
+        -c 'model_provider="codex_sbx"' \
+        -c "model_providers.codex_sbx={name='OpenAI (proxy)',base_url='$base_url',env_key='CODEX_SBX_AGENT_TOKEN',wire_api='responses',supports_websockets=true}" \
+        "$@"
+)
 
 codex_sbx_main() {
     local source_dir project state_root project_id state_dir state
@@ -67,9 +170,9 @@ codex_sbx_main() {
             # A pasta pertence ao perfil local e persiste entre contêineres.
             (umask 077; mkdir -p "$state_dir")
             state=$(cd -P "$state_dir" && pwd)
-            codex_sbx_run "$project" "$state" foreground codex "$@"
+            codex_sbx_session "$project" "$state" "$@"
             ;;
-        *) codex_sbx_fail "Uso: codex-sbx build | codex-sbx run [argumentos do Codex]" ;;
+        *) codex_sbx_fail "Uso: codex-sbx build | codex-sbx run [--allow-send ORIGEM] [--] [argumentos do Codex]" ;;
     esac
 }
 
